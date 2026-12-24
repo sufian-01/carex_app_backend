@@ -1,0 +1,132 @@
+import hmac
+import re
+import uuid
+from datetime import timedelta
+
+from email_validator import EmailNotValidError, validate_email
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import settings
+from app.core.db import utcnow
+from app.core.errors import AppError, bad_request
+from app.core.security import create_access_token, create_refresh_token, decode_token, generate_otp, hash_otp
+from app.models import OtpCode, RefreshToken, User
+from app.modules.auth.schemas import TokenOut, UserOut
+from app.modules.notifications.service import send_otp
+
+
+def normalize_identifier(raw: str) -> tuple[str, str]:
+    """Return (channel, canonical identifier). Phone -> '91XXXXXXXXXX', email -> lowercase."""
+    raw = raw.strip()
+    if "@" in raw:
+        try:
+            return "email", validate_email(raw, check_deliverability=False).normalized.lower()
+        except EmailNotValidError:
+            raise bad_request("invalid_identifier", "Enter a valid email address") from None
+    digits = re.sub(r"\D", "", raw)
+    if len(digits) == 12 and digits.startswith("91"):
+        digits = digits[2:]
+    if not re.fullmatch(r"[6-9]\d{9}", digits):
+        raise bad_request("invalid_identifier", "Enter a valid 10-digit mobile number")
+    return "phone", "91" + digits
+
+
+def user_out(u: User) -> UserOut:
+    return UserOut(id=str(u.id), role=u.role, phone=u.phone, email=u.email, name=u.name,
+                   photo_url=f"/v1/media/{u.photo_key}" if u.photo_key else None)
+
+
+async def issue_otp(db: AsyncSession, channel: str, identifier: str, role: str, purpose="login", user_id=None) -> None:
+    now = utcnow()
+    last = await db.scalar(select(OtpCode).where(OtpCode.identifier == identifier, OtpCode.role == role)
+                           .order_by(OtpCode.created_at.desc()).limit(1))
+    if last and (now - last.created_at).total_seconds() < settings.otp_resend_gap_sec:
+        raise AppError(429, "otp_too_soon", f"Wait {settings.otp_resend_gap_sec} seconds before requesting another code")
+    today = await db.scalar(select(func.count()).select_from(OtpCode).where(
+        OtpCode.identifier == identifier, OtpCode.created_at > now - timedelta(days=1)))
+    if (today or 0) >= settings.otp_daily_limit:
+        raise AppError(429, "otp_limit", "Too many codes requested. Try again tomorrow.")
+    code = generate_otp()
+    db.add(OtpCode(identifier=identifier, channel=channel, role=role, purpose=purpose, user_id=user_id,
+                   code_hash=hash_otp(identifier, role, code), expires_at=now + timedelta(seconds=settings.otp_ttl_sec)))
+    send_otp(channel, identifier, code)
+
+
+async def request_login_otp(db: AsyncSession, raw: str, role: str) -> None:
+    channel, ident = normalize_identifier(raw)
+    if role == "admin":
+        col = User.email if channel == "email" else User.phone
+        exists = await db.scalar(select(User.id).where(User.role == "admin", col == ident))
+        if not exists:  # do not reveal whether an admin account exists
+            return
+    await issue_otp(db, channel, ident, role)
+
+
+async def consume_otp(db: AsyncSession, ident: str, role: str, code: str, purpose: str) -> OtpCode:
+    otp = await db.scalar(select(OtpCode).where(
+        OtpCode.identifier == ident, OtpCode.role == role, OtpCode.purpose == purpose,
+        OtpCode.consumed_at.is_(None)).order_by(OtpCode.created_at.desc()).limit(1))
+    if otp is None or otp.expires_at < utcnow():
+        raise AppError(400, "otp_invalid", "Code expired or not found. Request a new one.")
+    if otp.attempts >= settings.otp_max_attempts:
+        raise AppError(429, "otp_locked", "Too many wrong attempts. Request a new code.")
+    otp.attempts += 1
+    if not hmac.compare_digest(otp.code_hash, hash_otp(ident, role, code)):
+        await db.commit()  # persist the attempt counter even though we raise
+        raise AppError(400, "otp_invalid", "That code is not right")
+    otp.consumed_at = utcnow()
+    return otp
+
+
+async def verify_login(db: AsyncSession, raw: str, role: str, code: str, name: str | None) -> TokenOut:
+    channel, ident = normalize_identifier(raw)
+    await consume_otp(db, ident, role, code, "login")
+    col = User.email if channel == "email" else User.phone
+    user = await db.scalar(select(User).where(User.role == role, col == ident))
+    is_new = False
+    if user is None:
+        if role == "admin":
+            raise AppError(403, "forbidden", "Not an admin account")
+        user = User(role=role, name=(name or "").strip(), **{channel: ident})
+        db.add(user)
+        await db.flush()
+        is_new = True
+        if role == "provider":
+            from app.models import ProviderProfile
+            db.add(ProviderProfile(user_id=user.id))
+    elif not user.is_active:
+        raise AppError(403, "account_disabled", "This account is disabled")
+    elif name and not user.name:
+        user.name = name.strip()
+    return await issue_tokens(db, user, is_new)
+
+
+async def issue_tokens(db: AsyncSession, user: User, is_new: bool = False) -> TokenOut:
+    jti = uuid.uuid4()
+    refresh, exp = create_refresh_token(user.id, jti)
+    db.add(RefreshToken(id=jti, user_id=user.id, expires_at=exp))
+    return TokenOut(access_token=create_access_token(user.id, user.role), refresh_token=refresh,
+                    user=user_out(user), is_new=is_new)
+
+
+async def refresh(db: AsyncSession, token: str) -> TokenOut:
+    data = decode_token(token, "refresh")
+    jti = uuid.UUID(data["jti"])
+    # atomic rotate: only one request can flip revoked False->True
+    res = await db.execute(update(RefreshToken).where(RefreshToken.id == jti, RefreshToken.revoked.is_(False))
+                           .values(revoked=True))
+    if res.rowcount != 1:
+        raise AppError(401, "invalid_token", "Session no longer valid")
+    user = await db.get(User, uuid.UUID(data["sub"]))
+    if user is None or not user.is_active:
+        raise AppError(401, "invalid_token", "Account not found or disabled")
+    return await issue_tokens(db, user)
+
+
+async def logout(db: AsyncSession, token: str) -> None:
+    try:
+        jti = uuid.UUID(decode_token(token, "refresh")["jti"])
+    except AppError:
+        return
+    await db.execute(update(RefreshToken).where(RefreshToken.id == jti).values(revoked=True))

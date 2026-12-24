@@ -1,0 +1,26 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: carex
+      POSTGRES_PASSWORD: carex
+      POSTGRES_DB: carex
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U carex -d carex"]
+      interval: 5s
+      retries: 10
+  api:
+    build: .
+    env_file: [.env]
+    environment:
+      DATABASE_URL: postgresql+asyncpg://carex:carex@db:5432/carex
+      MEDIA_DIR: /srv/media
+    depends_on:
+      db: { condition: service_healthy }
+    ports: ["8000:8000"]
+    volumes: [media:/srv/media]
+volumes:
+  pgdata:
+  media:

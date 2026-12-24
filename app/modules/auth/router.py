@@ -1,0 +1,31 @@
+from fastapi import APIRouter, Response
+
+from app.core.deps import DB
+from app.modules.auth import service
+from app.modules.auth.schemas import OtpRequest, OtpVerify, RefreshIn, TokenOut
+
+router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+@router.post("/otp/request", status_code=204)
+async def otp_request(body: OtpRequest, db: DB) -> Response:
+    """Send a one-time code to a phone number OR an email. Same response whether or not the account exists."""
+    await service.request_login_otp(db, body.identifier, body.role)
+    return Response(status_code=204)
+
+
+@router.post("/otp/verify", response_model=TokenOut)
+async def otp_verify(body: OtpVerify, db: DB):
+    """Verify the code. Creates the account on first login (customer/provider)."""
+    return await service.verify_login(db, body.identifier, body.role, body.code, body.name)
+
+
+@router.post("/refresh", response_model=TokenOut)
+async def refresh(body: RefreshIn, db: DB):
+    return await service.refresh(db, body.refresh_token)
+
+
+@router.post("/logout", status_code=204)
+async def logout(body: RefreshIn, db: DB) -> Response:
+    await service.logout(db, body.refresh_token)
+    return Response(status_code=204)

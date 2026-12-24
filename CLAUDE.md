@@ -1,0 +1,37 @@
+# carex-backend
+
+Single FastAPI backend for CareX (customer app + provider app + admin). Modular monolith. Master plan: `../carex/docs/PLAN.md`.
+
+## Stack
+Python 3.12, FastAPI, SQLAlchemy 2 async, Alembic, Pydantic v2, PostgreSQL (SQLite for tests), PyJWT. Docker Compose (api + postgis). Lint: ruff. Tests: pytest + httpx (22 passing).
+
+## Run
+- Tests (no Docker needed): `.venv\Scripts\python -m pytest -q`
+- Local API on SQLite: `set DATABASE_URL=sqlite+aiosqlite:///./dev.db && alembic upgrade head && python -m app.scripts.seed --demo && uvicorn app.main:app --reload` → http://localhost:8000/docs
+- Docker + Postgres: copy `.env.example` to `.env`, `docker compose up --build`, then `docker compose exec api python -m app.scripts.seed --demo`
+- Dev login: `DEV_FIXED_OTP=123456` (refused at startup when `ENV=prod`). Admin: email `ADMIN_EMAIL` (created by `seed --demo`), role `admin`.
+- Postgres path is written but NOT yet run against a live Postgres (Docker daemon was off). Do that first.
+
+## Layout
+`app/core` config, db (UTCDateTime), security (JWT, OTP hash), deps (auth/role), errors, storage (magic-byte sniffing), geo.
+`app/models.py` all tables. `app/modules/<x>/router.py` (+ service/schemas): auth, users (me, contact linking, photo, addresses, media), catalog (services+zones), providers (profile, services, docs, submit, online), admin (review queue, audit), bookings (customer+provider routers, service, gateway), notifications.
+API prefix `/v1`. Errors always `{"error":{"code","message"}}`.
+
+## Rules (keep)
+- Money = integer paise. Provider wallet is append-only (`wallet_entries`, UNIQUE(booking_id, kind) = idempotent settlement).
+- Booking status changes only via `bookings.service.transition()`. First provider accept wins via conditional UPDATE (`accept_offer`). Offers expire lazily (`sweep`); move to a worker when load needs it.
+- Roles are separate accounts (unique per role+phone / role+email). Login by phone OR email OTP; contacts can be linked later (`/me/contact/*`).
+- KYC docs are private: only owner and admin can fetch; admin views are audit-logged. Public `/media/photos/*` serves profile photos only.
+- Never trust client for price/commission; computed server-side. Customer start-code is shown only to customer; provider must enter it (5 tries).
+- Payments go through `bookings/gateway.py`. MockGateway captures instantly; real Razorpay must confirm via signed webhook, never client callback.
+- Never log OTPs or PII in prod. New endpoint = schema + permission test + happy path test.
+
+## Urban Company–style design notes (research: UC engineering blog)
+UC pre-computes provider capacity per slot and reserves it in real time ("capacity engine"), batches requests over a short window and matches them jointly instead of first-come ("batching & matching"), and throttles demand with circuit breakers when capacity is low. Our phases:
+- P1 (done): instant dispatch, fan-out to nearest N, first-accept-wins, scheduled bookings, serviceability zones, wallet ledger, cash-lock.
+- P2: provider availability slots + capacity reservation for scheduled bookings; Redis + WebSocket push; arq worker for sweep/payout.
+- P3: batched matching (e.g. 5–10s window, score = distance, rating, acceptance rate, fairness) and demand throttling per zone.
+- P4: Razorpay + webhooks + weekly payouts, PostGIS, S3, FCM/Web Push, SMS/email providers, support tickets/SOS ops, surge/pricing rules.
+
+## Status
+Phase 1 backend complete and tested. Apps are still on mock data; integration is next.
