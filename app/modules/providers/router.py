@@ -2,7 +2,6 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, Response, UploadFile
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
@@ -10,7 +9,7 @@ from app.core.config import settings
 from app.core.db import utcnow
 from app.core.deps import DB, Provider
 from app.core.errors import AppError, bad_request, conflict, not_found
-from app.core.storage import read_upload, storage
+from app.core.storage import read_upload, serve, storage
 from app.models import ProviderDocument, ProviderProfile, ProviderService, Service
 from app.modules.catalog.router import zone_for
 
@@ -142,7 +141,7 @@ async def upload_document(user: Provider, db: DB, doc_type: Annotated[DocType, F
     if p.review_status not in EDITABLE:
         raise conflict("locked", "Documents cannot be changed while your application is under review")
     data, mime, ext = await read_upload(file, allow_pdf=True)
-    d = ProviderDocument(provider_id=user.id, doc_type=doc_type, file_key=storage.save("docs", data, ext), mime=mime)
+    d = ProviderDocument(provider_id=user.id, doc_type=doc_type, file_key=await storage.save("docs", data, ext), mime=mime)
     db.add(d)
     await db.flush()
     return DocOut(id=str(d.id), doc_type=d.doc_type, status=d.status, note=d.note)
@@ -153,7 +152,7 @@ async def own_document(did: uuid.UUID, user: Provider, db: DB):
     d = await db.get(ProviderDocument, did)
     if d is None or d.provider_id != user.id:
         raise not_found("Document")
-    return FileResponse(storage.path(d.file_key), media_type=d.mime, headers={"Cache-Control": "private, no-store"})
+    return await serve(d.file_key, d.mime, private=True)
 
 
 @router.post("/submit-review", response_model=ProfileOut)

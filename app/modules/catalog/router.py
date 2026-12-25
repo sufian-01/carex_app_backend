@@ -34,6 +34,14 @@ async def zone_for(db: AsyncSession, lat: float, lng: float) -> Zone | None:
     return None
 
 
+@router.get("/config")
+async def public_config():
+    """Numbers the apps need to show price previews. The server stays the source of truth at booking time."""
+    from app.core.config import settings
+    return {"platform_fee_paise": settings.platform_fee_paise, "cash_lock_paise": settings.cash_lock_paise,
+            "online_payments": settings.online_payments, "offer_ttl_sec": settings.offer_ttl_sec, "free_cancel_sec": settings.cancel_free_window_sec}
+
+
 @router.get("/services", response_model=AvailabilityOut)
 async def services(db: DB, lat: float | None = Query(default=None, ge=-90, le=90), lng: float | None = Query(default=None, ge=-180, le=180)):
     """Services visible to a customer. With lat/lng: only if the point is inside an active zone, with live provider counts."""

@@ -34,4 +34,5 @@ UC pre-computes provider capacity per slot and reserves it in real time ("capaci
 - P4: Razorpay + webhooks + weekly payouts, PostGIS, S3, FCM/Web Push, SMS/email providers, support tickets/SOS ops, surge/pricing rules.
 
 ## Status
-Phase 1 backend complete and tested. Apps are still on mock data; integration is next.
+Phase 1 complete: 27 tests pass on SQLite and on real PostgreSQL (migration included). Production extras: Resend email OTP, MSG91 SMS hook, S3/R2 storage, `/console` admin page for provider review, payments off in prod until Razorpay (`ONLINE_PAYMENTS=false`), render.yaml + Dockerfile, DEPLOY.md lists every env var.
+Next (phase 2): Razorpay + webhooks, Web Push/WebSocket for offers, provider availability slots, payouts, support/SOS ops, rate limiting, PostGIS.

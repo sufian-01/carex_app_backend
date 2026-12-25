@@ -1,12 +1,15 @@
-"""File storage abstraction. LocalStorage for dev; swap for S3/R2 (signed URLs) in prod."""
+"""File storage abstraction: local disk for dev/tests, S3-compatible (R2/S3/MinIO) for production."""
+import asyncio
 import re
 import uuid
 from pathlib import Path
+from typing import Protocol
 
 from fastapi import UploadFile
+from fastapi.responses import Response
 
 from app.core.config import settings
-from app.core.errors import AppError
+from app.core.errors import AppError, not_found
 
 # magic-number sniffing: never trust the client's content-type
 _SIGS = {
@@ -15,6 +18,8 @@ _SIGS = {
     b"RIFF": ("image/webp", ".webp"),
     b"%PDF": ("application/pdf", ".pdf"),
 }
+_MIME_BY_EXT = {".jpg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".pdf": "application/pdf"}
+_KEY_RE = re.compile(r"(photos|docs)/[0-9a-f]{32}\.(jpg|png|webp|pdf)")
 
 
 def sniff(data: bytes, allow_pdf: bool) -> tuple[str, str]:
@@ -38,21 +43,66 @@ async def read_upload(file: UploadFile, allow_pdf: bool = False) -> tuple[bytes,
     return data, mime, ext
 
 
+class Storage(Protocol):
+    async def save(self, folder: str, data: bytes, ext: str) -> str: ...
+    async def get(self, key: str) -> bytes | None: ...
+
+
+def check_key(key: str) -> str:
+    if not _KEY_RE.fullmatch(key):
+        raise AppError(400, "bad_key", "Invalid file key")
+    return key
+
+
 class LocalStorage:
     def __init__(self, root: str):
         self.root = Path(root)
 
-    def save(self, folder: str, data: bytes, ext: str) -> str:
+    async def save(self, folder: str, data: bytes, ext: str) -> str:
         key = f"{folder}/{uuid.uuid4().hex}{ext}"
         path = self.root / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        await asyncio.to_thread(path.write_bytes, data)
         return key
 
-    def path(self, key: str) -> Path:
-        if not re.fullmatch(r"[a-z]+/[0-9a-f]{32}\.[a-z]{3,4}", key):
-            raise AppError(400, "bad_key", "Invalid file key")
-        return self.root / key
+    async def get(self, key: str) -> bytes | None:
+        path = self.root / check_key(key)
+        return await asyncio.to_thread(path.read_bytes) if path.exists() else None
 
 
-storage = LocalStorage(settings.media_dir)
+class S3Storage:
+    def __init__(self):
+        import boto3  # imported lazily so dev/test do not need it
+
+        self.bucket = settings.s3_bucket
+        self.client = boto3.client("s3", endpoint_url=settings.s3_endpoint, aws_access_key_id=settings.s3_access_key,
+                                   aws_secret_access_key=settings.s3_secret_key, region_name=settings.s3_region)
+
+    async def save(self, folder: str, data: bytes, ext: str) -> str:
+        key = f"{folder}/{uuid.uuid4().hex}{ext}"
+        await asyncio.to_thread(self.client.put_object, Bucket=self.bucket, Key=key, Body=data,
+                                ContentType=_MIME_BY_EXT.get(ext, "application/octet-stream"))
+        return key
+
+    async def get(self, key: str) -> bytes | None:
+        def _get():
+            try:
+                return self.client.get_object(Bucket=self.bucket, Key=check_key(key))["Body"].read()
+            except self.client.exceptions.NoSuchKey:
+                return None
+
+        return await asyncio.to_thread(_get)
+
+
+storage: Storage = S3Storage() if settings.s3_bucket else LocalStorage(settings.media_dir)
+
+
+async def serve(key: str, mime: str | None = None, *, private: bool) -> Response:
+    """Stream a stored file. Private files (KYC) are never cacheable."""
+    data = await storage.get(key)
+    if data is None:
+        raise not_found("File")
+    ext = "." + key.rsplit(".", 1)[-1]
+    cache = "private, no-store" if private else "public, max-age=86400"
+    return Response(content=data, media_type=mime or _MIME_BY_EXT.get(ext, "application/octet-stream"),
+                    headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff"})

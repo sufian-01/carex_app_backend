@@ -1,14 +1,13 @@
 import uuid
 
 from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.core.db import utcnow
 from app.core.deps import DB, Admin
 from app.core.errors import conflict, not_found
-from app.core.storage import storage
+from app.core.storage import serve
 from app.models import Booking, ProviderDocument, ProviderProfile, ReviewEvent, User
 from app.modules.notifications.service import notify
 from app.modules.providers.router import ProfileOut, build_profile
@@ -129,7 +128,7 @@ async def document_file(did: uuid.UUID, db: DB, admin: Admin):
     if d is None:
         raise not_found("Document")
     await _log(db, d.provider_id, admin, "viewed_document", str(did))  # access audit
-    return FileResponse(storage.path(d.file_key), media_type=d.mime, headers={"Cache-Control": "private, no-store"})
+    return await serve(d.file_key, d.mime, private=True)
 
 
 class BookingRow(BaseModel):

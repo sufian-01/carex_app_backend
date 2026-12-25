@@ -48,6 +48,11 @@ def transition(b: Booking, to: str) -> None:
     b.status = to
 
 
+def lock_amount(b: Booking) -> int:
+    """Advance held for pay-after-service bookings. Zero until a real payment gateway is enabled."""
+    return min(settings.cash_lock_paise, b.total_paise) if settings.online_payments else 0
+
+
 def money(price: int) -> tuple[int, int, int]:
     """(fee, commission, total) for a service price."""
     return settings.platform_fee_paise, price * settings.commission_bps // 10000, price + settings.platform_fee_paise
@@ -182,9 +187,13 @@ async def pay(db: AsyncSession, customer: User, b: Booking, mode: str) -> Bookin
         raise not_found("Booking")
     if b.status != "accepted":
         raise conflict("bad_state", "Payment is possible only after a provider accepts")
-    amount, kind = (b.total_paise, "online") if mode == "online" else (min(settings.cash_lock_paise, b.total_paise), "lock")
-    ref = gateway.capture(amount)  # real gateway: create order, confirm in webhook
-    db.add(Payment(booking_id=b.id, kind=kind, amount_paise=amount, status="paid", gateway=gateway.name, gateway_ref=ref))
+    if mode == "online" and not settings.online_payments:
+        raise conflict("online_unavailable", "Online payment is not available yet. Choose pay after service.")
+    lock = lock_amount(b)
+    if mode == "online" or lock > 0:
+        amount, kind = (b.total_paise, "online") if mode == "online" else (lock, "lock")
+        ref = gateway.capture(amount)  # real gateway: create order, confirm in webhook
+        db.add(Payment(booking_id=b.id, kind=kind, amount_paise=amount, status="paid", gateway=gateway.name, gateway_ref=ref))
     b.pay_mode = mode
     b.confirmed_at = utcnow()
     transition(b, "confirmed")
@@ -248,7 +257,7 @@ async def complete(db: AsyncSession, provider: User, b: Booking) -> Booking:
         db.add(WalletEntry(provider_id=provider.id, booking_id=b.id, amount_paise=b.price_paise - b.commission_paise,
                            kind="earning", memo="Online booking"))
     else:
-        lock = min(settings.cash_lock_paise, b.total_paise)
+        lock = lock_amount(b)
         db.add(WalletEntry(provider_id=provider.id, booking_id=b.id,
                            amount_paise=-(b.fee_paise + b.commission_paise - lock), kind="commission_due", memo="Cash booking"))
     prof = await db.get(ProviderProfile, provider.id)

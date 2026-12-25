@@ -1,0 +1,37 @@
+# Render Blueprint: New > Blueprint > pick this repo. Fill the sync:false values in the dashboard.
+databases:
+  - name: carex-db
+    plan: basic-256mb
+    databaseName: carex
+    user: carex
+services:
+  - type: web
+    name: carex-api
+    runtime: docker
+    plan: starter
+    healthCheckPath: /healthz
+    envVars:
+      - key: ENV
+        value: prod
+      - key: DATABASE_URL
+        fromDatabase: { name: carex-db, property: connectionString }
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://app.carexhelper.com,https://partner.carexhelper.com
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: CareX <noreply@carexhelper.com>
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_ACCESS_KEY
+        sync: false
+      - key: S3_SECRET_KEY
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false

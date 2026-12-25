@@ -1,8 +1,10 @@
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy import text
 
 from app.core.config import settings
@@ -33,6 +35,21 @@ def create_app() -> FastAPI:
     app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
                        allow_methods=["*"], allow_headers=["*"], allow_credentials=False)
     install_error_handlers(app)
+
+    @app.middleware("http")
+    async def security_headers(request: Request, call_next):
+        resp = await call_next(request)
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("Referrer-Policy", "no-referrer")
+        resp.headers.setdefault("X-Frame-Options", "DENY")
+        if settings.is_prod:
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        return resp
+
+    @app.get("/console", include_in_schema=False)
+    async def console():
+        """Minimal admin console (provider review). Auth happens via the API; this page holds no secrets."""
+        return FileResponse(Path(__file__).parent / "static" / "console.html", headers={"Cache-Control": "no-store"})
 
     v1 = APIRouter(prefix="/v1")
     for r in (auth_router, users_router, catalog_router, customer_router, provider_router, provider_bookings_router,

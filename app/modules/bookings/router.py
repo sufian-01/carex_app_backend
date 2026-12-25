@@ -4,7 +4,6 @@ from typing import Literal
 from fastapi import APIRouter, Query, Response
 from sqlalchemy import select
 
-from app.core.config import settings
 from app.core.db import utcnow
 from app.core.deps import DB, Customer, Provider
 from app.core.errors import bad_request, not_found
@@ -61,7 +60,7 @@ async def _view(db, b: Booking, viewer: User) -> BookingOut:
         id=str(b.id), status=b.status, service_slug=b.service.slug, service_name=b.service.name, hours=b.hours,
         scheduled_at=b.scheduled_at, address_line=b.address_line, lat=b.lat, lng=b.lng, price_paise=b.price_paise,
         fee_paise=b.fee_paise, total_paise=b.total_paise, pay_mode=b.pay_mode,
-        cash_lock_paise=min(settings.cash_lock_paise, b.total_paise), note=b.note,
+        cash_lock_paise=svc.lock_amount(b), note=b.note,
         start_code=b.start_code if is_customer and b.status in ("confirmed", "in_progress") else None,
         provider=prov, customer=cust, can_review=is_customer and b.status == "completed" and not reviewed,
         created_at=b.created_at)

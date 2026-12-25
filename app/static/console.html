@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>CareX Admin</title>
+<style>
+:root{--bg:#060b14;--s1:#0b1526;--s2:#101e34;--pri:#0ea5e9;--tx:#f8fafc;--mt:#94a3b8;--ok:#10b981;--bad:#ef4444;--warn:#f59e0b;--bd:rgba(255,255,255,.12)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,Segoe UI,Arial,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:14px 20px;border-bottom:1px solid var(--bd)}
+main{max-width:1000px;margin:0 auto;padding:20px}
+.card{background:var(--s1);border:1px solid var(--bd);border-radius:12px;padding:16px;margin-bottom:12px}
+button,input,textarea,select{font:inherit}button{min-height:40px;padding:0 16px;border-radius:10px;border:1px solid var(--bd);background:transparent;color:var(--tx);cursor:pointer}
+button.p{background:var(--pri);border-color:var(--pri);color:#04101d;font-weight:700}button.ok{background:var(--ok);border-color:var(--ok);color:#04101d;font-weight:700}button.bad{border-color:var(--bad);color:#fca5a5}
+input,textarea,select{width:100%;padding:10px 12px;background:var(--s2);border:1px solid var(--bd);border-radius:10px;color:var(--tx)}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.mt{color:var(--mt);font-size:13px}.grow{flex:1}
+.docs{display:flex;gap:12px;flex-wrap:wrap}.doc{width:220px}.doc img{width:100%;border-radius:10px;border:1px solid var(--bd);background:#000}
+.tag{padding:2px 10px;border-radius:99px;border:1px solid var(--bd);font-size:12px}
+</style></head><body>
+<header><b>CareX Admin</b><span id="who" class="mt"></span><button id="out" hidden>Sign out</button></header>
+<main id="app"></main>
+<script>
+const API = location.origin + '/v1';
+let tok = sessionStorage.getItem('t'), ref = sessionStorage.getItem('r');
+const $ = (h) => { const d = document.createElement('div'); d.innerHTML = h; return d.firstElementChild; };
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+async function api(path, opt = {}, retry = true) {
+  const r = await fetch(API + path, { ...opt, headers: { ...(opt.body && !(opt.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } });
+  if (r.status === 401 && ref && retry) { const x = await fetch(API + '/auth/refresh', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ refresh_token: ref }) }); if (x.ok) { const d = await x.json(); save(d); return api(path, opt, false); } logout(); }
+  return r;
+}
+function save(d) { tok = d.access_token; ref = d.refresh_token; sessionStorage.setItem('t', tok); sessionStorage.setItem('r', ref); }
+function logout() { sessionStorage.clear(); location.reload(); }
+document.getElementById('out').onclick = logout;
+const app = document.getElementById('app');
+
+function login() {
+  app.innerHTML = '';
+  const el = $(`<div class="card" style="max-width:380px;margin:40px auto"><h2>Admin sign in</h2><p class="mt">Enter your admin email. We send a code.</p><input id="id" type="email" placeholder="admin email" autocomplete="email"><div style="height:10px"></div><button class="p" id="go">Send code</button><div id="msg" class="mt" style="margin-top:10px"></div></div>`);
+  app.append(el);
+  const msg = (t) => (el.querySelector('#msg').textContent = t);
+  el.querySelector('#go').onclick = async () => {
+    const id = el.querySelector('#id').value.trim();
+    const r = await fetch(API + '/auth/otp/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier: id, role: 'admin' }) });
+    if (!r.ok) return msg((await r.json()).error?.message || 'Failed');
+    el.innerHTML = `<h2>Enter code</h2><input id="c" inputmode="numeric" maxlength="8" placeholder="code"><div style="height:10px"></div><button class="p" id="v">Verify</button><div id="msg" class="mt" style="margin-top:10px"></div>`;
+    el.querySelector('#v').onclick = async () => {
+      const x = await fetch(API + '/auth/otp/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ identifier: id, role: 'admin', code: el.querySelector('#c').value.trim() }) });
+      if (!x.ok) return (el.querySelector('#msg').textContent = (await x.json()).error?.message || 'Wrong code');
+      save(await x.json()); start();
+    };
+  };
+}
+
+async function queue(status = 'submitted') {
+  app.innerHTML = `<div class="row" style="margin-bottom:12px"><h2 class="grow" style="margin:0">Provider applications</h2><select id="st" style="width:auto">${['submitted', 'needs_info', 'rejected', 'approved', 'draft'].map((s) => `<option ${s === status ? 'selected' : ''}>${s}</option>`).join('')}</select></div><div id="list" class="mt">Loading…</div>`;
+  document.getElementById('st').onchange = (e) => queue(e.target.value);
+  const r = await api('/admin/providers?status=' + status);
+  const list = document.getElementById('list');
+  if (!r.ok) return (list.textContent = 'Could not load');
+  const rows = await r.json();
+  list.innerHTML = rows.length ? '' : 'Nothing here.';
+  rows.forEach((p) => { const c = $(`<div class="card row"><div class="grow"><b>${esc(p.name) || '(no name)'}</b><div class="mt">${esc(p.phone || '')} ${esc(p.email || '')} · ${p.docs} docs · ${esc(p.submitted_at || '')}</div></div><button class="p">Review</button></div>`); c.querySelector('button').onclick = () => detail(p.provider_id, status); list.append(c); });
+}
+
+async function detail(id, back) {
+  const r = await api('/admin/providers/' + id);
+  if (!r.ok) return alert('Could not load');
+  const d = await r.json(), p = d.profile;
+  app.innerHTML = '';
+  const el = $(`<div><button id="b">← Back</button><div class="card" style="margin-top:12px"><div class="row"><h2 class="grow" style="margin:0">${esc(p.name)}</h2><span class="tag">${esc(p.review_status)}</span></div>
+  <div class="mt">${esc(d.phone || '')} ${esc(d.email || '')} · ${p.years_exp} yrs · ${esc(p.languages)}</div><p>${esc(p.bio)}</p>
+  <div class="mt">Services: ${p.services.map((s) => esc(s.service_slug) + ' ₹' + s.rate_paise / 100).join(', ') || 'none'}</div>
+  ${p.review_note ? `<p class="mt">Last note: ${esc(p.review_note)}</p>` : ''}</div>
+  <div class="card"><b>Profile photo</b><div class="docs" style="margin-top:8px">${p.photo_url ? `<div class="doc"><img id="ph" alt="profile photo"></div>` : '<span class="mt">None</span>'}</div></div>
+  <div class="card"><b>Documents</b> <span class="mt">(opening a document is logged)</span><div class="docs" id="docs" style="margin-top:8px"></div></div>
+  <div class="card"><label class="mt">Note to provider (required for reject / request info)</label><textarea id="note" rows="3"></textarea>
+  <div class="row" style="margin-top:10px"><button class="ok" id="ap">Approve</button><button id="ri">Request info</button><button class="bad" id="rj">Reject</button></div></div>
+  <div class="card"><b>History</b>${d.events.map((e) => `<div class="mt">${esc(e.created_at)} · ${esc(e.action)} ${esc(e.note || '')}</div>`).join('') || '<div class="mt">None</div>'}</div></div>`);
+  app.append(el);
+  el.querySelector('#b').onclick = () => queue(back);
+  if (p.photo_url) { const x = await fetch(API.replace('/v1', '') + p.photo_url); el.querySelector('#ph').src = URL.createObjectURL(await x.blob()); }
+  const docs = el.querySelector('#docs');
+  p.documents.forEach((dc) => {
+    const box = $(`<div class="doc"><div class="mt">${esc(dc.doc_type)} · ${esc(dc.status)}</div><button>Open</button><div class="mt">${esc(dc.note || '')}</div></div>`);
+    box.querySelector('button').onclick = async (ev) => { const x = await api('/admin/documents/' + dc.id + '/file'); if (!x.ok) return alert('Could not open'); const b = await x.blob(); const u = URL.createObjectURL(b); ev.target.replaceWith(b.type === 'application/pdf' ? $(`<a href="${u}" target="_blank" style="color:#38bdf8">Open PDF</a>`) : $(`<img src="${u}" alt="${esc(dc.doc_type)}">`)); };
+    docs.append(box);
+  });
+  const act = async (a) => { const note = el.querySelector('#note').value.trim(); const x = await api(`/admin/providers/${id}/${a}`, { method: 'POST', body: JSON.stringify({ note: note || null, rejected_document_ids: [] }) }); if (!x.ok) return alert((await x.json()).error?.message || 'Failed'); queue('submitted'); };
+  el.querySelector('#ap').onclick = () => confirm('Approve this provider?') && act('approve');
+  el.querySelector('#ri').onclick = () => act('request-info');
+  el.querySelector('#rj').onclick = () => confirm('Reject this application?') && act('reject');
+}
+
+async function start() {
+  const me = await api('/me');
+  if (!me.ok) return login();
+  const u = await me.json();
+  if (u.role !== 'admin') { sessionStorage.clear(); return login(); }
+  document.getElementById('who').textContent = u.email || u.phone;
+  document.getElementById('out').hidden = false;
+  queue();
+}
+tok ? start() : login();
+</script></body></html>

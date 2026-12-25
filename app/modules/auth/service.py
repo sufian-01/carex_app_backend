@@ -50,7 +50,7 @@ async def issue_otp(db: AsyncSession, channel: str, identifier: str, role: str, 
     code = generate_otp()
     db.add(OtpCode(identifier=identifier, channel=channel, role=role, purpose=purpose, user_id=user_id,
                    code_hash=hash_otp(identifier, role, code), expires_at=now + timedelta(seconds=settings.otp_ttl_sec)))
-    send_otp(channel, identifier, code)
+    await send_otp(channel, identifier, code)
 
 
 async def request_login_otp(db: AsyncSession, raw: str, role: str) -> None:

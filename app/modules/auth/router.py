@@ -7,6 +7,13 @@ from app.modules.auth.schemas import OtpRequest, OtpVerify, RefreshIn, TokenOut
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
+@router.get("/channels")
+async def channels():
+    """Which sign-in methods are available (email / phone)."""
+    from app.modules.notifications.service import channels as ch
+    return ch()
+
+
 @router.post("/otp/request", status_code=204)
 async def otp_request(body: OtpRequest, db: DB) -> Response:
     """Send a one-time code to a phone number OR an email. Same response whether or not the account exists."""

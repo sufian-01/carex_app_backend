@@ -141,3 +141,21 @@ async def test_start_code_locks_after_five_wrong_tries(client):
         assert (await client.post(f"/v1/provider/bookings/{b['id']}/start", headers=ph, json={"code": wrong})).status_code == 400
     r = await client.post(f"/v1/provider/bookings/{b['id']}/start", headers=ph, json={"code": paid["start_code"]})
     assert r.status_code == 429
+
+
+async def test_without_gateway_online_is_blocked_and_cash_has_no_lock(client, monkeypatch):
+    from app.core import config
+    monkeypatch.setattr(config.settings, "online_payments", False)
+    ph, _ = await approved_provider(client)
+    ch, _ = await login(client, "9876543210", "customer")
+    b = (await client.post("/v1/customer/bookings", headers=ch, json=book())).json()
+    oid = (await client.get("/v1/provider/offers", headers=ph)).json()[0]["id"]
+    await client.post(f"/v1/provider/offers/{oid}/accept", headers=ph)
+    r = await client.post(f"/v1/customer/bookings/{b['id']}/pay", headers=ch, json={"mode": "online"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "online_unavailable"
+    paid = (await client.post(f"/v1/customer/bookings/{b['id']}/pay", headers=ch, json={"mode": "cash"})).json()
+    assert paid["status"] == "confirmed" and paid["cash_lock_paise"] == 0
+    await client.post(f"/v1/provider/bookings/{b['id']}/start", headers=ph, json={"code": paid["start_code"]})
+    await client.post(f"/v1/provider/bookings/{b['id']}/complete", headers=ph)
+    # no lock was held, so provider owes the full fee + commission (3000 + 18000)
+    assert (await client.get("/v1/provider/earnings", headers=ph)).json()["balance_paise"] == -21000

@@ -1,17 +1,17 @@
 import os
 import tempfile
 
-os.environ.update(ENV="test", DATABASE_URL="sqlite+aiosqlite://", DEV_FIXED_OTP="123456",
+os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite://")
+os.environ.update(ENV="test", DEV_FIXED_OTP="123456",
                   JWT_SECRET="test-secret-test-secret-test-secret-123", MEDIA_DIR=tempfile.mkdtemp(),
-                  OTP_RESEND_GAP_SEC="0", OTP_DAILY_LIMIT="1000")
+                  ONLINE_PAYMENTS="true", ADMIN_EMAIL="admin@carexhelper.com", OTP_RESEND_GAP_SEC="0", OTP_DAILY_LIMIT="1000")
 
 import pytest  # noqa: E402
 import pytest_asyncio  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
-from app.core.db import Base, SessionLocal, engine  # noqa: E402
+from app.core.db import Base, engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import User  # noqa: E402
 from app.scripts.seed import main as seed  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
@@ -25,9 +25,6 @@ async def fresh_db():
         await c.run_sync(Base.metadata.drop_all)
         await c.run_sync(Base.metadata.create_all)
     await seed(demo=False)
-    async with SessionLocal() as db:
-        db.add(User(role="admin", email="admin@carexhelper.com", name="Admin"))
-        await db.commit()
     yield
 
 

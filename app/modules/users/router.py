@@ -1,13 +1,12 @@
 import uuid
 
 from fastapi import APIRouter, File, Response, UploadFile
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from app.core.deps import DB, CurrentUser, Customer
 from app.core.errors import conflict, not_found
-from app.core.storage import read_upload, storage
+from app.core.storage import read_upload, serve, storage
 from app.models import Address, User
 from app.modules.auth.schemas import UserOut
 from app.modules.auth.service import consume_otp, issue_otp, normalize_identifier, user_out
@@ -77,17 +76,14 @@ async def link_contact_verify(body: ContactVerify, user: CurrentUser, db: DB):
 @router.post("/me/photo", response_model=UserOut)
 async def upload_photo(user: CurrentUser, file: UploadFile = File(...)):
     data, _, ext = await read_upload(file, allow_pdf=False)
-    user.photo_key = storage.save("photos", data, ext)
+    user.photo_key = await storage.save("photos", data, ext)
     return user_out(user)
 
 
 @router.get("/media/photos/{name}", include_in_schema=True)
 async def media(name: str):
     """Public profile photos only. KYC documents are never served from here."""
-    path = storage.path(f"photos/{name}")
-    if not path.exists():
-        raise not_found("Photo")
-    return FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
+    return await serve(f"photos/{name}", private=False)
 
 
 @router.get("/customer/addresses", response_model=list[AddressOut])

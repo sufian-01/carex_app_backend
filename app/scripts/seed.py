@@ -33,9 +33,9 @@ async def main(demo: bool) -> None:
         if not await db.scalar(select(Zone.id).where(Zone.name == ZONE[0])):
             db.add(Zone(name=ZONE[0], city=ZONE[1], center_lat=ZONE[2], center_lng=ZONE[3], radius_km=ZONE[4]))
         await db.flush()
+        if settings.admin_email and not await db.scalar(select(User.id).where(User.role == "admin", User.email == settings.admin_email.lower())):
+            db.add(User(role="admin", email=settings.admin_email.lower(), name="CareX Admin"))  # ADMIN_EMAIL => admin exists after every deploy
         if demo:
-            if settings.admin_email and not await db.scalar(select(User.id).where(User.role == "admin", User.email == settings.admin_email)):
-                db.add(User(role="admin", email=settings.admin_email.lower(), name="CareX Admin"))
             slugs = {s.slug: s.id for s in (await db.scalars(select(Service))).all()}
             for name, phone, rates, yrs, lat, lng in DEMO:
                 if await db.scalar(select(User.id).where(User.role == "provider", User.phone == "91" + phone)):
