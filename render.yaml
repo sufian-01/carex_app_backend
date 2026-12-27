@@ -21,7 +21,7 @@ services:
       - key: RESEND_API_KEY
         sync: false
       - key: EMAIL_FROM
-        value: CareX <noreply@carexhelper.com>
+        value: CareX <onboarding@resend.dev>
       - key: S3_BUCKET
         sync: false
       - key: S3_ENDPOINT
