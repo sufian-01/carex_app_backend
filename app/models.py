@@ -29,6 +29,10 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     suspended_reason: Mapped[str | None] = mapped_column(String(255))
+    staff_role: Mapped[str | None] = mapped_column(String(16))  # admins only: manager | verifier | support | finance (owner is ADMIN_EMAIL)
+    password_hash: Mapped[str | None] = mapped_column(String(255))  # admins only; customers/providers use OTP
+    failed_logins: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(UTCDateTime)
     created_at: Mapped[datetime] = _created()
 
 

@@ -58,7 +58,7 @@ async def request_login_otp(db: AsyncSession, raw: str, role: str, ip: str | Non
     channel, ident = normalize_identifier(raw)
     if role == "admin":
         col = User.email if channel == "email" else User.phone
-        exists = await db.scalar(select(User.id).where(User.role == "admin", col == ident))
+        exists = await db.scalar(select(User.id).where(User.role == "admin", col == ident, User.is_active.is_(True)))
         if not exists:  # do not reveal whether an admin account exists
             return
     await issue_otp(db, channel, ident, role)
@@ -137,3 +137,37 @@ async def logout(db: AsyncSession, token: str) -> None:
     except AppError:
         return
     await db.execute(update(RefreshToken).where(RefreshToken.id == jti).values(revoked=True))
+
+
+_DUMMY_HASH = None
+
+
+async def password_login(db: AsyncSession, email: str, password: str, ip: str | None = None) -> TokenOut:
+    """Staff sign-in with email + password. Five wrong tries lock the account for 15 minutes."""
+    from app.core.passwords import hash_password, verify_password
+
+    global _DUMMY_HASH
+    channel, ident = normalize_identifier(email)
+    bad = AppError(401, "bad_credentials", "Wrong email or password")
+    user = await db.scalar(select(User).where(User.role == "admin", User.email == ident)) if channel == "email" else None
+    now = utcnow()
+    if user is None or not user.is_active or not user.password_hash:
+        _DUMMY_HASH = _DUMMY_HASH or hash_password("not-a-real-password")  # keep timing similar for unknown accounts
+        verify_password(password, _DUMMY_HASH)
+        auth_event(db, "admin", ident, "password_failed", ip, user.id if user else None)
+        await db.commit()
+        raise bad
+    if user.locked_until and user.locked_until > now:
+        raise AppError(429, "locked", "Too many wrong attempts. Try again in 15 minutes or sign in with an emailed code.")
+    if not verify_password(password, user.password_hash):
+        user.failed_logins += 1
+        if user.failed_logins >= 5:
+            user.failed_logins, user.locked_until = 0, now + timedelta(minutes=15)
+            auth_event(db, "admin", ident, "password_locked", ip, user.id)
+        else:
+            auth_event(db, "admin", ident, "password_failed", ip, user.id)
+        await db.commit()
+        raise bad
+    user.failed_logins, user.locked_until = 0, None
+    auth_event(db, "admin", ident, "password_login", ip, user.id)
+    return await issue_tokens(db, user)

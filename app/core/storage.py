@@ -9,7 +9,7 @@ from fastapi import UploadFile
 from fastapi.responses import Response
 
 from app.core.config import settings
-from app.core.errors import AppError, not_found
+from app.core.errors import AppError
 
 # magic-number sniffing: never trust the client's content-type
 _SIGS = {
@@ -46,6 +46,7 @@ async def read_upload(file: UploadFile, allow_pdf: bool = False) -> tuple[bytes,
 class Storage(Protocol):
     async def save(self, folder: str, data: bytes, ext: str) -> str: ...
     async def get(self, key: str) -> bytes | None: ...
+    async def exists(self, key: str) -> bool: ...
 
 
 def check_key(key: str) -> str:
@@ -68,6 +69,9 @@ class LocalStorage:
     async def get(self, key: str) -> bytes | None:
         path = self.root / check_key(key)
         return await asyncio.to_thread(path.read_bytes) if path.exists() else None
+
+    async def exists(self, key: str) -> bool:
+        return (self.root / check_key(key)).exists()
 
 
 class S3Storage:
@@ -93,6 +97,16 @@ class S3Storage:
 
         return await asyncio.to_thread(_get)
 
+    async def exists(self, key: str) -> bool:
+        def _head():
+            try:
+                self.client.head_object(Bucket=self.bucket, Key=check_key(key))
+                return True
+            except Exception:  # noqa: BLE001
+                return False
+
+        return await asyncio.to_thread(_head)
+
 
 storage: Storage = S3Storage() if settings.s3_bucket else LocalStorage(settings.media_dir)
 
@@ -101,7 +115,7 @@ async def serve(key: str, mime: str | None = None, *, private: bool) -> Response
     """Stream a stored file. Private files (KYC) are never cacheable."""
     data = await storage.get(key)
     if data is None:
-        raise not_found("File")
+        raise AppError(404, "file_missing", "This file is no longer on the server. Ask the person to upload it again.")
     ext = "." + key.rsplit(".", 1)[-1]
     cache = "private, no-store" if private else "public, max-age=86400"
     return Response(content=data, media_type=mime or _MIME_BY_EXT.get(ext, "application/octet-stream"),

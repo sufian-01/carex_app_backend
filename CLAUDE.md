@@ -39,3 +39,6 @@ UC pre-computes provider capacity per slot and reserves it in real time ("capaci
 ## Status
 Phase 1 complete: 35 tests pass on SQLite and on real PostgreSQL (migration included). Production extras: Resend email OTP, MSG91 SMS hook, S3/R2 storage, `/console` admin page for provider review, payments off in prod until Razorpay (`ONLINE_PAYMENTS=false`), render.yaml + Dockerfile, DEPLOY.md lists every env var.
 Next (phase 2): Razorpay + webhooks, Web Push/WebSocket for offers, provider availability slots, payouts, support/SOS ops, rate limiting, PostGIS.
+
+## Staff roles (phase 1b)
+`perms.py` defines roles (owner, manager, verifier, support, finance) and permissions (`providers.review`, `people.suspend`, `bookings.cancel`, `issues.handle`, `sos.handle`, `wallet.adjust`, `catalog.edit`, `logs.read`, `team.manage`). `users.staff_role`, `password_hash` (scrypt), `failed_logins`, `locked_until` (migration 0003). Password sign-in: `POST /v1/auth/admin/login`. Team: `GET/POST /admin/admins`, `PATCH /admin/admins/{id}` (role), `POST .../remove`, `.../reset-password`, `GET .../activity`, `POST /admin/me/password`. KYC file availability is reported as `file_ok` in `/admin/users/{id}`; a missing file returns 404 `file_missing` (happens when local-disk media was wiped by a redeploy: use S3/R2).

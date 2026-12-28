@@ -112,8 +112,8 @@ async def test_team_catalog_and_wallet(client):
     assert {t["email"] for t in team} == {"admin@carexhelper.com", "ops@carexhelper.com"}
     ops_id = next(t["id"] for t in team if t["email"] == "ops@carexhelper.com")
     owner_id = next(t["id"] for t in team if t["is_owner"])
-    assert (await client.post(f"/v1/admin/admins/{owner_id}/disable", headers=ah)).status_code == 409
-    assert (await client.post(f"/v1/admin/admins/{ops_id}/disable", headers=ah)).status_code == 200
+    assert (await client.post(f"/v1/admin/admins/{owner_id}/remove", headers=ah)).status_code == 409
+    assert (await client.post(f"/v1/admin/admins/{ops_id}/remove", headers=ah)).status_code == 200
     assert (await client.get("/v1/admin/me", headers=oh)).status_code == 401
     # catalog
     svcs = (await client.get("/v1/admin/services", headers=ah)).json()
@@ -141,4 +141,4 @@ async def test_team_catalog_and_wallet(client):
     st = (await client.get("/v1/admin/stats", headers=ah)).json()
     assert st["completed_value_paise"] > 0 and st["providers_owing"] == 0
     acts = {a["action"] for a in (await client.get("/v1/admin/audit?limit=200", headers=ah)).json()["items"]}
-    assert {"admin.add", "admin.disable", "service.update", "zone.add", "wallet.adjust"} <= acts
+    assert {"admin.add", "admin.remove", "service.update", "zone.add", "wallet.adjust"} <= acts

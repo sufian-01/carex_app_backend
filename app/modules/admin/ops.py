@@ -8,16 +8,23 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select, update
 
 from app.core.audit import audit
-from app.core.config import settings
 from app.core.db import utcnow
 from app.core.deps import DB, Admin
 from app.core.errors import AppError, bad_request, conflict, not_found
 from app.models import AuditLog, AuthEvent, Booking, BookingOffer, Issue, Payment, ProviderProfile, RefreshToken, Service, SosTicket, User, WalletEntry, Zone
+from app.modules.admin.perms import ASSIGNABLE, ROLES, Perm, is_owner, perms_of, role_of
 from app.modules.bookings import service as svc
 from app.modules.notifications.service import notify
 from app.modules.providers.router import build_profile
 
 router = APIRouter(prefix="/admin", tags=["admin-ops"])
+Suspender = Perm("people.suspend")
+Canceller = Perm("bookings.cancel")
+IssueHandler = Perm("issues.handle")
+LogReader = Perm("logs.read")
+CatalogEditor = Perm("catalog.edit")
+Finance = Perm("wallet.adjust")
+TeamOwner = Perm("team.manage")
 Limit = Query(default=50, ge=1, le=200)
 
 
@@ -25,13 +32,13 @@ def _iso(d):
     return d.isoformat() if d else None
 
 
-def _is_owner(a: User) -> bool:
-    return bool(settings.admin_email and a.email and a.email.lower() == settings.admin_email.lower())
+_is_owner = is_owner
 
 
 @router.get("/me")
 async def me(admin: Admin):
-    return {"id": str(admin.id), "name": admin.name, "email": admin.email, "phone": admin.phone, "is_owner": _is_owner(admin)}
+    return {"id": str(admin.id), "name": admin.name, "email": admin.email, "phone": admin.phone, "is_owner": _is_owner(admin), "role": role_of(admin),
+            "role_label": ROLES[role_of(admin)]["label"], "permissions": sorted(perms_of(admin)), "has_password": bool(admin.password_hash)}
 
 
 # ---------------------------------------------------------------- dashboard
@@ -111,6 +118,11 @@ async def user_detail(uid: uuid.UUID, db: DB, _: Admin):
     if u.role == "provider":
         out["profile"] = (await build_profile(db, u)).model_dump()
         out["wallet_balance_paise"] = await svc.wallet_balance(db, u.id)
+        from app.core.storage import storage
+        from app.models import ProviderDocument
+
+        docs = (await db.scalars(select(ProviderDocument).where(ProviderDocument.provider_id == u.id))).all()
+        out["file_ok"] = {str(d.id): await storage.exists(d.file_key) for d in docs}
     bks = (await db.scalars(select(Booking).where(or_(Booking.customer_id == uid, Booking.provider_id == uid)).order_by(Booking.created_at.desc()).limit(15))).all()
     out["bookings"] = [_brow(b) for b in bks]
     iss = (await db.scalars(select(Issue).where(or_(Issue.reporter_id == uid, Issue.against_id == uid)).order_by(Issue.created_at.desc()).limit(20))).all()
@@ -125,7 +137,7 @@ class Reason(BaseModel):
 
 
 @router.post("/users/{uid}/suspend")
-async def suspend(uid: uuid.UUID, body: Reason, db: DB, admin: Admin):
+async def suspend(uid: uuid.UUID, body: Reason, db: DB, admin: Suspender):
     u = await db.get(User, uid)
     if u is None or u.role == "admin":
         raise not_found("User")
@@ -139,7 +151,7 @@ async def suspend(uid: uuid.UUID, body: Reason, db: DB, admin: Admin):
 
 
 @router.post("/users/{uid}/unsuspend")
-async def unsuspend(uid: uuid.UUID, db: DB, admin: Admin):
+async def unsuspend(uid: uuid.UUID, db: DB, admin: Suspender):
     u = await db.get(User, uid)
     if u is None or u.role == "admin":
         raise not_found("User")
@@ -188,7 +200,7 @@ async def booking_detail(bid: uuid.UUID, db: DB, _: Admin):
 
 
 @router.post("/bookings/{bid}/cancel")
-async def admin_cancel(bid: uuid.UUID, body: Reason, db: DB, admin: Admin):
+async def admin_cancel(bid: uuid.UUID, body: Reason, db: DB, admin: Canceller):
     b = await db.get(Booking, bid)
     if b is None:
         raise not_found("Booking")
@@ -247,7 +259,7 @@ async def issue_detail(iid: uuid.UUID, db: DB, _: Admin):
 
 
 @router.patch("/issues/{iid}")
-async def issue_update(iid: uuid.UUID, body: IssuePatch, db: DB, admin: Admin):
+async def issue_update(iid: uuid.UUID, body: IssuePatch, db: DB, admin: IssueHandler):
     i = await db.get(Issue, iid)
     if i is None:
         raise not_found("Issue")
@@ -265,8 +277,10 @@ async def issue_update(iid: uuid.UUID, body: IssuePatch, db: DB, admin: Admin):
 
 # ---------------------------------------------------------------- logs
 @router.get("/audit")
-async def audit_log(db: DB, _: Admin, action: str = "", limit: int = Limit, offset: int = 0):
+async def audit_log(db: DB, _: LogReader, action: str = "", actor_id: uuid.UUID | None = None, limit: int = Limit, offset: int = 0):
     base = select(AuditLog)
+    if actor_id:
+        base = base.where(AuditLog.actor_id == actor_id)
     if action:
         base = base.where(AuditLog.action.like(f"{action}%"))
     total = int(await db.scalar(select(func.count()).select_from(base.subquery())) or 0)
@@ -277,7 +291,7 @@ async def audit_log(db: DB, _: Admin, action: str = "", limit: int = Limit, offs
 
 
 @router.get("/security-events")
-async def security_events(db: DB, _: Admin, event: str = "all", limit: int = Limit, offset: int = 0):
+async def security_events(db: DB, _: LogReader, event: str = "all", limit: int = Limit, offset: int = 0):
     base = select(AuthEvent)
     if event != "all":
         base = base.where(AuthEvent.event == event)
@@ -290,44 +304,125 @@ async def security_events(db: DB, _: Admin, event: str = "all", limit: int = Lim
 # ---------------------------------------------------------------- team
 class AdminIn(BaseModel):
     email: str = Field(min_length=5, max_length=254)
+    role: str = Field(default="support")
+
+
+class AdminRole(BaseModel):
+    role: str
+
+
+def _arow(a: User) -> dict:
+    return {"id": str(a.id), "name": a.name, "email": a.email, "is_active": a.is_active, "is_owner": _is_owner(a), "role": role_of(a), "role_label": ROLES[role_of(a)]["label"],
+            "has_password": bool(a.password_hash), "created_at": _iso(a.created_at), "removed_at": _iso(a.suspended_at) if not a.is_active else None}
+
+
+@router.get("/roles")
+async def roles(_: Admin):
+    return [{"id": k, "label": v["label"], "about": v["about"], "perms": sorted(v["perms"])} for k, v in ROLES.items()]
 
 
 @router.get("/admins")
 async def admins(db: DB, _: Admin):
+    """Everyone on the team can see the team. Only the owner can change it."""
     rows = (await db.scalars(select(User).where(User.role == "admin").order_by(User.created_at))).all()
-    return [{"id": str(a.id), "name": a.name, "email": a.email, "is_active": a.is_active, "is_owner": _is_owner(a), "created_at": _iso(a.created_at)} for a in rows]
+    return [_arow(a) for a in rows]
 
 
 @router.post("/admins", status_code=201)
-async def add_admin(body: AdminIn, db: DB, admin: Admin):
-    if not _is_owner(admin):
-        raise AppError(403, "owner_only", "Only the account owner can add team members")
+async def add_admin(body: AdminIn, db: DB, admin: TeamOwner):
     from app.modules.auth.service import normalize_identifier
 
+    if body.role not in ASSIGNABLE:
+        raise bad_request("bad_role", f"Role must be one of: {', '.join(ASSIGNABLE)}")
     channel, ident = normalize_identifier(body.email)
     if channel != "email":
         raise bad_request("email_required", "Use an email address")
-    if await db.scalar(select(User.id).where(User.role == "admin", User.email == ident)):
-        raise conflict("exists", "That person is already on the team")
-    u = User(role="admin", email=ident, name="")
+    u = await db.scalar(select(User).where(User.role == "admin", User.email == ident))
+    if u is not None:
+        if u.is_active:
+            raise conflict("exists", "That person is already on the team")
+        u.is_active, u.suspended_at, u.suspended_reason, u.staff_role, u.password_hash, u.failed_logins, u.locked_until = True, None, None, body.role, None, 0, None
+        audit(db, admin, "admin.restore", "user", u.id, email=ident, role=body.role)
+        return {"id": str(u.id), "restored": True}
+    u = User(role="admin", email=ident, name="", staff_role=body.role)
     db.add(u)
     await db.flush()
-    audit(db, admin, "admin.add", "user", u.id, email=ident)
-    return {"id": str(u.id)}
+    audit(db, admin, "admin.add", "user", u.id, email=ident, role=body.role)
+    return {"id": str(u.id), "restored": False}
 
 
-@router.post("/admins/{aid}/disable")
-async def disable_admin(aid: uuid.UUID, db: DB, admin: Admin):
-    if not _is_owner(admin):
-        raise AppError(403, "owner_only", "Only the account owner can remove team members")
+@router.patch("/admins/{aid}")
+async def change_role(aid: uuid.UUID, body: AdminRole, db: DB, admin: TeamOwner):
     a = await db.get(User, aid)
     if a is None or a.role != "admin":
-        raise not_found("Admin")
+        raise not_found("Team member")
     if _is_owner(a):
-        raise conflict("owner", "The owner account cannot be disabled")
-    a.is_active = False
+        raise conflict("owner", "The owner's role cannot be changed")
+    if body.role not in ASSIGNABLE:
+        raise bad_request("bad_role", f"Role must be one of: {', '.join(ASSIGNABLE)}")
+    old, a.staff_role = role_of(a), body.role
+    audit(db, admin, "admin.role", "user", aid, old=old, new=body.role)
+    return {"ok": True}
+
+
+@router.post("/admins/{aid}/remove")
+async def remove_admin(aid: uuid.UUID, db: DB, admin: TeamOwner):
+    """Take away access. They are signed out at once, their password is erased and their email can no longer receive a sign-in code."""
+    a = await db.get(User, aid)
+    if a is None or a.role != "admin":
+        raise not_found("Team member")
+    if _is_owner(a):
+        raise conflict("owner", "The owner account cannot be removed")
+    a.is_active, a.suspended_at, a.suspended_reason, a.password_hash = False, utcnow(), "removed from team", None
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == aid).values(revoked=True))
-    audit(db, admin, "admin.disable", "user", aid)
+    audit(db, admin, "admin.remove", "user", aid, email=a.email)
+    return {"ok": True}
+
+
+@router.post("/admins/{aid}/reset-password")
+async def reset_password(aid: uuid.UUID, db: DB, admin: TeamOwner):
+    a = await db.get(User, aid)
+    if a is None or a.role != "admin":
+        raise not_found("Team member")
+    a.password_hash, a.failed_logins, a.locked_until = None, 0, None
+    await db.execute(update(RefreshToken).where(RefreshToken.user_id == aid).values(revoked=True))
+    audit(db, admin, "admin.reset_password", "user", aid)
+    return {"ok": True}
+
+
+@router.get("/admins/{aid}/activity")
+async def admin_activity(aid: uuid.UUID, db: DB, viewer: Admin):
+    """What this team member has done: recent actions, totals and sign-ins. Visible to the owner and managers only."""
+    if not (_is_owner(viewer) or "logs.read" in perms_of(viewer) or viewer.id == aid):
+        raise AppError(403, "forbidden", "Only the owner and managers can view team activity")
+    a = await db.get(User, aid)
+    if a is None or a.role != "admin":
+        raise not_found("Team member")
+    rows = (await db.scalars(select(AuditLog).where(AuditLog.actor_id == aid).order_by(AuditLog.created_at.desc()).limit(100))).all()
+    totals = dict((await db.execute(select(AuditLog.action, func.count()).where(AuditLog.actor_id == aid).group_by(AuditLog.action))).all())
+    ev = (await db.scalars(select(AuthEvent).where(AuthEvent.user_id == aid).order_by(AuthEvent.created_at.desc()).limit(20))).all()
+    return {"member": _arow(a), "totals": totals,
+            "recent": [{"id": str(r.id), "action": r.action, "entity_type": r.entity_type, "entity_id": r.entity_id, "meta": r.meta, "created_at": _iso(r.created_at)} for r in rows],
+            "sign_ins": [{"event": e.event, "ip": e.ip, "created_at": _iso(e.created_at)} for e in ev]}
+
+
+class PasswordIn(BaseModel):
+    password: str = Field(min_length=10, max_length=128)
+    current_password: str | None = Field(default=None, max_length=128)
+
+
+@router.post("/me/password")
+async def set_password(body: PasswordIn, db: DB, admin: Admin):
+    """Set or change your own password (you can always still sign in with an emailed code)."""
+    from app.core.passwords import check_strength, hash_password, verify_password
+
+    if admin.password_hash and not verify_password(body.current_password or "", admin.password_hash):
+        raise bad_request("wrong_password", "Your current password is not right")
+    weak = check_strength(body.password)
+    if weak:
+        raise bad_request("weak_password", weak)
+    admin.password_hash, admin.failed_logins, admin.locked_until = hash_password(body.password), 0, None
+    audit(db, admin, "admin.set_password", "user", admin.id)
     return {"ok": True}
 
 
@@ -355,7 +450,7 @@ async def all_services(db: DB, _: Admin):
 
 
 @router.post("/services", status_code=201)
-async def add_service(body: ServiceNew, db: DB, admin: Admin):
+async def add_service(body: ServiceNew, db: DB, admin: CatalogEditor):
     if await db.scalar(select(Service.id).where(Service.slug == body.slug)):
         raise conflict("exists", "That service id already exists")
     s = Service(**body.model_dump())
@@ -366,7 +461,7 @@ async def add_service(body: ServiceNew, db: DB, admin: Admin):
 
 
 @router.patch("/services/{sid}")
-async def patch_service(sid: int, body: ServicePatch, db: DB, admin: Admin):
+async def patch_service(sid: int, body: ServicePatch, db: DB, admin: CatalogEditor):
     s = await db.get(Service, sid)
     if s is None:
         raise not_found("Service")
@@ -401,7 +496,7 @@ async def zones(db: DB, _: Admin):
 
 
 @router.post("/zones", status_code=201)
-async def add_zone(body: ZoneIn, db: DB, admin: Admin):
+async def add_zone(body: ZoneIn, db: DB, admin: CatalogEditor):
     z = Zone(**body.model_dump())
     db.add(z)
     await db.flush()
@@ -410,7 +505,7 @@ async def add_zone(body: ZoneIn, db: DB, admin: Admin):
 
 
 @router.patch("/zones/{zid}")
-async def patch_zone(zid: int, body: ZonePatch, db: DB, admin: Admin):
+async def patch_zone(zid: int, body: ZonePatch, db: DB, admin: CatalogEditor):
     z = await db.get(Zone, zid)
     if z is None:
         raise not_found("Zone")
@@ -436,7 +531,7 @@ class WalletAdjust(BaseModel):
 
 
 @router.post("/providers/{pid}/wallet", status_code=201)
-async def wallet_adjust(pid: uuid.UUID, body: WalletAdjust, db: DB, admin: Admin):
+async def wallet_adjust(pid: uuid.UUID, body: WalletAdjust, db: DB, admin: Finance):
     if body.amount_paise == 0:
         raise bad_request("zero", "Amount cannot be zero")
     p = await db.get(User, pid)

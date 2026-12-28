@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, Field
 
 from app.core.deps import DB
 from app.modules.auth import service
@@ -29,6 +30,17 @@ async def otp_request(body: OtpRequest, request: Request, db: DB) -> Response:
 async def otp_verify(body: OtpVerify, request: Request, db: DB):
     """Verify the code. Creates the account on first login (customer/provider)."""
     return await service.verify_login(db, body.identifier, body.role, body.code, body.name, _ip(request))
+
+
+class PasswordLogin(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
+
+
+@router.post("/admin/login", response_model=TokenOut)
+async def admin_password_login(body: PasswordLogin, request: Request, db: DB):
+    """Team sign-in with a password (set it from the admin panel after your first emailed-code sign-in)."""
+    return await service.password_login(db, body.email, body.password, _ip(request))
 
 
 @router.post("/refresh", response_model=TokenOut)

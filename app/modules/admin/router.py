@@ -10,10 +10,13 @@ from app.core.deps import DB, Admin
 from app.core.errors import conflict, not_found
 from app.core.storage import serve
 from app.models import Booking, ProviderDocument, ProviderProfile, ReviewEvent, SosTicket, User
+from app.modules.admin.perms import Perm
 from app.modules.notifications.service import notify
 from app.modules.providers.router import ProfileOut, build_profile
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+Reviewer = Perm("providers.review")
+SosHandler = Perm("sos.handle")
 
 
 class QueueItem(BaseModel):
@@ -83,7 +86,7 @@ async def _log(db, pid, admin, action, note):
 
 
 @router.post("/providers/{pid}/approve", response_model=ProviderDetail)
-async def approve(pid: uuid.UUID, db: DB, admin: Admin):
+async def approve(pid: uuid.UUID, db: DB, admin: Reviewer):
     p, u = await _provider(db, pid)
     _need_submitted(p)
     docs = (await db.scalars(select(ProviderDocument).where(ProviderDocument.provider_id == pid, ProviderDocument.status == "pending"))).all()
@@ -97,7 +100,7 @@ async def approve(pid: uuid.UUID, db: DB, admin: Admin):
 
 
 @router.post("/providers/{pid}/reject", response_model=ProviderDetail)
-async def reject(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
+async def reject(pid: uuid.UUID, body: Decision, db: DB, admin: Reviewer):
     p, u = await _provider(db, pid)
     _need_submitted(p)
     if not body.note:
@@ -110,7 +113,7 @@ async def reject(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
 
 
 @router.post("/providers/{pid}/request-info", response_model=ProviderDetail)
-async def request_info(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
+async def request_info(pid: uuid.UUID, body: Decision, db: DB, admin: Reviewer):
     p, u = await _provider(db, pid)
     _need_submitted(p)
     if not body.note:
@@ -127,7 +130,7 @@ async def request_info(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
 
 
 @router.get("/documents/{did}/file")
-async def document_file(did: uuid.UUID, db: DB, admin: Admin):
+async def document_file(did: uuid.UUID, db: DB, admin: Reviewer):
     d = await db.get(ProviderDocument, did)
     if d is None:
         raise not_found("Document")
@@ -163,7 +166,7 @@ async def sos_list(db: DB, _: Admin, status: str = "open"):
 
 
 @router.post("/sos/{sid}/resolve", status_code=204)
-async def sos_resolve(sid: uuid.UUID, db: DB, admin: Admin) -> Response:
+async def sos_resolve(sid: uuid.UUID, db: DB, admin: SosHandler) -> Response:
     t = await db.get(SosTicket, sid)
     if t is None:
         raise not_found("SOS ticket")
