@@ -7,6 +7,7 @@ from email_validator import EmailNotValidError, validate_email
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.audit import auth_event
 from app.core.config import settings
 from app.core.db import utcnow
 from app.core.errors import AppError, bad_request
@@ -53,7 +54,7 @@ async def issue_otp(db: AsyncSession, channel: str, identifier: str, role: str, 
     await send_otp(channel, identifier, code)
 
 
-async def request_login_otp(db: AsyncSession, raw: str, role: str) -> None:
+async def request_login_otp(db: AsyncSession, raw: str, role: str, ip: str | None = None) -> None:
     channel, ident = normalize_identifier(raw)
     if role == "admin":
         col = User.email if channel == "email" else User.phone
@@ -63,25 +64,28 @@ async def request_login_otp(db: AsyncSession, raw: str, role: str) -> None:
     await issue_otp(db, channel, ident, role)
 
 
-async def consume_otp(db: AsyncSession, ident: str, role: str, code: str, purpose: str) -> OtpCode:
+async def consume_otp(db: AsyncSession, ident: str, role: str, code: str, purpose: str, ip: str | None = None) -> OtpCode:
     otp = await db.scalar(select(OtpCode).where(
         OtpCode.identifier == ident, OtpCode.role == role, OtpCode.purpose == purpose,
         OtpCode.consumed_at.is_(None)).order_by(OtpCode.created_at.desc()).limit(1))
     if otp is None or otp.expires_at < utcnow():
         raise AppError(400, "otp_invalid", "Code expired or not found. Request a new one.")
     if otp.attempts >= settings.otp_max_attempts:
+        auth_event(db, role, ident, "otp_locked", ip)
+        await db.commit()
         raise AppError(429, "otp_locked", "Too many wrong attempts. Request a new code.")
     otp.attempts += 1
     if not hmac.compare_digest(otp.code_hash, hash_otp(ident, role, code)):
+        auth_event(db, role, ident, "otp_failed", ip)
         await db.commit()  # persist the attempt counter even though we raise
         raise AppError(400, "otp_invalid", "That code is not right")
     otp.consumed_at = utcnow()
     return otp
 
 
-async def verify_login(db: AsyncSession, raw: str, role: str, code: str, name: str | None) -> TokenOut:
+async def verify_login(db: AsyncSession, raw: str, role: str, code: str, name: str | None, ip: str | None = None) -> TokenOut:
     channel, ident = normalize_identifier(raw)
-    await consume_otp(db, ident, role, code, "login")
+    await consume_otp(db, ident, role, code, "login", ip)
     col = User.email if channel == "email" else User.phone
     user = await db.scalar(select(User).where(User.role == role, col == ident))
     is_new = False
@@ -96,9 +100,12 @@ async def verify_login(db: AsyncSession, raw: str, role: str, code: str, name: s
             from app.models import ProviderProfile
             db.add(ProviderProfile(user_id=user.id))
     elif not user.is_active:
-        raise AppError(403, "account_disabled", "This account is disabled")
+        auth_event(db, role, ident, "blocked_suspended", ip, user.id)
+        await db.commit()
+        raise AppError(403, "account_disabled", "This account is suspended. Contact CareX support.")
     elif name and not user.name:
         user.name = name.strip()
+    auth_event(db, role, ident, "signup" if is_new else "login", ip, user.id)
     return await issue_tokens(db, user, is_new)
 
 

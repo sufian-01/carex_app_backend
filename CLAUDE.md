@@ -33,6 +33,9 @@ UC pre-computes provider capacity per slot and reserves it in real time ("capaci
 - P3: batched matching (e.g. 5–10s window, score = distance, rating, acceptance rate, fairness) and demand throttling per zone.
 - P4: Razorpay + webhooks + weekly payouts, PostGIS, S3, FCM/Web Push, SMS/email providers, support tickets/SOS ops, surge/pricing rules.
 
+## Admin API (used by `carex-admin`)
+`/v1/admin/*`: `me`, `stats`, `users` (+detail, suspend/unsuspend), `providers/{id}/approve|reject|request-info|wallet`, `documents/{id}/file`, `bookings` (+detail, cancel), `issues` (+patch), `sos`, `audit`, `security-events`, `admins`, `services`, `zones`, `wallet/dues`. Users file reports at `POST /v1/support/issues`. Every admin action writes `audit_logs`; sign-ins write `auth_events` (masked identifier + IP). Suspended users (`is_active=false`) cannot authenticate, their refresh tokens are revoked, and they are skipped in dispatch.
+
 ## Status
-Phase 1 complete: 27 tests pass on SQLite and on real PostgreSQL (migration included). Production extras: Resend email OTP, MSG91 SMS hook, S3/R2 storage, `/console` admin page for provider review, payments off in prod until Razorpay (`ONLINE_PAYMENTS=false`), render.yaml + Dockerfile, DEPLOY.md lists every env var.
+Phase 1 complete: 35 tests pass on SQLite and on real PostgreSQL (migration included). Production extras: Resend email OTP, MSG91 SMS hook, S3/R2 storage, `/console` admin page for provider review, payments off in prod until Razorpay (`ONLINE_PAYMENTS=false`), render.yaml + Dockerfile, DEPLOY.md lists every env var.
 Next (phase 2): Razorpay + webhooks, Web Push/WebSocket for offers, provider availability slots, payouts, support/SOS ops, rate limiting, PostGIS.

@@ -16,7 +16,7 @@ Use a paid plan for the API. Free instances sleep, and providers poll for offers
 | `ENV` | `prod` | Turns on startup safety checks, hides `/docs`, enables HSTS |
 | `DATABASE_URL` | from Render DB | `postgres://` is accepted and converted automatically |
 | `JWT_SECRET` | 40+ random chars | Render can generate it. Changing it logs everyone out |
-| `CORS_ORIGINS` | `https://app.carexhelper.com,https://partner.carexhelper.com` | Exactly the two app origins |
+| `CORS_ORIGINS` | `https://app.carexhelper.com,https://partner.carexhelper.com,https://admin.carexhelper.com` | Exactly the app and admin origins |
 | `ADMIN_EMAIL` | your email | Used to sign in to `/console` (code is emailed) |
 | `EMAIL_PROVIDER` | `resend` | OTP emails |
 | `RESEND_API_KEY` | from resend.com | Verify the domain `carexhelper.com` in Resend (add its DNS records in GoDaddy) |
@@ -32,7 +32,7 @@ Do NOT set `DEV_FIXED_OTP` in prod: the server refuses to start.
 
 ## 3. After the first deploy
 - Open `https://api.carexhelper.com/healthz` → `{"status":"ok"}` and `/readyz`.
-- Open `https://api.carexhelper.com/console`, sign in with `ADMIN_EMAIL`: this is where you approve providers.
+- Sign in to the admin panel (`https://admin.carexhelper.com`) with `ADMIN_EMAIL`. `/console` on the API is a minimal fallback with provider review and SOS only.
 - Apps need `VITE_API_URL=https://api.carexhelper.com`.
 
 ## Known gaps before real money / scale

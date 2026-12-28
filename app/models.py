@@ -27,6 +27,8 @@ class User(Base):
     name: Mapped[str] = mapped_column(String(120), default="")
     photo_key: Mapped[str | None] = mapped_column(String(80))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    suspended_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
+    suspended_reason: Mapped[str | None] = mapped_column(String(255))
     created_at: Mapped[datetime] = _created()
 
 
@@ -249,4 +251,48 @@ class SosTicket(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"))
     booking_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("bookings.id"))
     status: Mapped[str] = mapped_column(String(10), default="open")
+    created_at: Mapped[datetime] = _created()
+
+
+class Issue(Base):
+    """A report from a customer or provider: safety concern, misconduct, payment problem, policy violation..."""
+    __tablename__ = "issues"
+    __table_args__ = (Index("ix_issue_status", "status", "created_at"),)
+    id: Mapped[uuid.UUID] = _id()
+    reporter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    against_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"), index=True)
+    booking_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("bookings.id"))
+    category: Mapped[str] = mapped_column(String(20))  # safety | misconduct | payment | no_show | quality | fraud | other
+    description: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(14), default="open")  # open | investigating | resolved | dismissed
+    admin_note: Mapped[str | None] = mapped_column(Text)  # internal, never shown to users
+    resolution: Mapped[str | None] = mapped_column(String(255))  # shown to the reporter
+    handled_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = _created()
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+
+class AuditLog(Base):
+    """Append-only trail of what the CareX team did."""
+    __tablename__ = "audit_logs"
+    __table_args__ = (Index("ix_audit_created", "created_at"),)
+    id: Mapped[uuid.UUID] = _id()
+    actor_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id"), index=True)
+    action: Mapped[str] = mapped_column(String(40))
+    entity_type: Mapped[str] = mapped_column(String(20))
+    entity_id: Mapped[str] = mapped_column(String(40))
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = _created()
+
+
+class AuthEvent(Base):
+    """Sign-in activity for security review (identifier is masked, no codes are ever stored)."""
+    __tablename__ = "auth_events"
+    __table_args__ = (Index("ix_authevent_created", "created_at"),)
+    id: Mapped[uuid.UUID] = _id()
+    user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid)
+    role: Mapped[str] = mapped_column(String(16))
+    identifier: Mapped[str] = mapped_column(String(80))
+    event: Mapped[str] = mapped_column(String(20))  # signup | login | otp_failed | otp_locked | blocked_suspended
+    ip: Mapped[str | None] = mapped_column(String(45))
     created_at: Mapped[datetime] = _created()

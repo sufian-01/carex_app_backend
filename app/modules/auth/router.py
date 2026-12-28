@@ -1,10 +1,14 @@
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Request, Response
 
 from app.core.deps import DB
 from app.modules.auth import service
 from app.modules.auth.schemas import OtpRequest, OtpVerify, RefreshIn, TokenOut
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
 
 
 @router.get("/channels")
@@ -15,16 +19,16 @@ async def channels():
 
 
 @router.post("/otp/request", status_code=204)
-async def otp_request(body: OtpRequest, db: DB) -> Response:
+async def otp_request(body: OtpRequest, request: Request, db: DB) -> Response:
     """Send a one-time code to a phone number OR an email. Same response whether or not the account exists."""
-    await service.request_login_otp(db, body.identifier, body.role)
+    await service.request_login_otp(db, body.identifier, body.role, _ip(request))
     return Response(status_code=204)
 
 
 @router.post("/otp/verify", response_model=TokenOut)
-async def otp_verify(body: OtpVerify, db: DB):
+async def otp_verify(body: OtpVerify, request: Request, db: DB):
     """Verify the code. Creates the account on first login (customer/provider)."""
-    return await service.verify_login(db, body.identifier, body.role, body.code, body.name)
+    return await service.verify_login(db, body.identifier, body.role, body.code, body.name, _ip(request))
 
 
 @router.post("/refresh", response_model=TokenOut)

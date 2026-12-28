@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
+from app.core.audit import audit
 from app.core.db import utcnow
 from app.core.deps import DB, Admin
 from app.core.errors import conflict, not_found
@@ -90,6 +91,7 @@ async def approve(pid: uuid.UUID, db: DB, admin: Admin):
         d.status = "accepted"
     p.review_status, p.approved_at, p.review_note = "approved", utcnow(), None
     await _log(db, pid, admin, "approved", None)
+    audit(db, admin, "provider.approve", "user", pid)
     await notify(db, pid, "review.approved", "You're approved", "Go online to start receiving requests.")
     return await provider_detail(pid, db, admin)
 
@@ -102,6 +104,7 @@ async def reject(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
         raise conflict("note_required", "Add a reason so the provider knows what to fix")
     p.review_status, p.review_note = "rejected", body.note
     await _log(db, pid, admin, "rejected", body.note)
+    audit(db, admin, "provider.reject", "user", pid, note=body.note)
     await notify(db, pid, "review.rejected", "Application not approved", body.note)
     return await provider_detail(pid, db, admin)
 
@@ -118,6 +121,7 @@ async def request_info(pid: uuid.UUID, body: Decision, db: DB, admin: Admin):
             d.status, d.note = "rejected", body.note
     p.review_status, p.review_note = "needs_info", body.note
     await _log(db, pid, admin, "needs_info", body.note)
+    audit(db, admin, "provider.request_info", "user", pid, note=body.note)
     await notify(db, pid, "review.needs_info", "More information needed", body.note)
     return await provider_detail(pid, db, admin)
 
@@ -128,26 +132,8 @@ async def document_file(did: uuid.UUID, db: DB, admin: Admin):
     if d is None:
         raise not_found("Document")
     await _log(db, d.provider_id, admin, "viewed_document", str(did))  # access audit
+    audit(db, admin, "document.view", "document", did, provider_id=str(d.provider_id))
     return await serve(d.file_key, d.mime, private=True)
-
-
-class BookingRow(BaseModel):
-    id: str
-    status: str
-    total_paise: int
-    customer_id: str
-    provider_id: str | None
-    created_at: str
-
-
-@router.get("/bookings", response_model=list[BookingRow])
-async def bookings(db: DB, _: Admin, status: str | None = None, limit: int = Query(default=50, le=200), offset: int = 0):
-    q = select(Booking).order_by(Booking.created_at.desc()).limit(limit).offset(offset)
-    if status:
-        q = q.where(Booking.status == status)
-    return [BookingRow(id=str(b.id), status=b.status, total_paise=b.total_paise, customer_id=str(b.customer_id),
-                       provider_id=str(b.provider_id) if b.provider_id else None, created_at=b.created_at.isoformat())
-            for b in (await db.scalars(q)).all()]
 
 
 class SosRow(BaseModel):
@@ -177,9 +163,10 @@ async def sos_list(db: DB, _: Admin, status: str = "open"):
 
 
 @router.post("/sos/{sid}/resolve", status_code=204)
-async def sos_resolve(sid: uuid.UUID, db: DB, _: Admin) -> Response:
+async def sos_resolve(sid: uuid.UUID, db: DB, admin: Admin) -> Response:
     t = await db.get(SosTicket, sid)
     if t is None:
         raise not_found("SOS ticket")
     t.status = "resolved"
+    audit(db, admin, "sos.resolve", "sos", sid)
     return Response(status_code=204)

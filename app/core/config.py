@@ -50,7 +50,7 @@ class Settings(BaseSettings):
     offer_fanout: int = 5
     search_radius_km: float = 10.0
 
-    cors_origins: str = "http://localhost:5170,http://localhost:5173,http://localhost:5174"
+    cors_origins: str = "http://localhost:5170,http://localhost:5173,http://localhost:5174,http://localhost:5175"
     admin_email: str | None = None
 
     @field_validator("database_url", mode="before")

@@ -37,7 +37,7 @@ asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
 
 [tool.ruff]
-line-length = 170
+line-length = 200
 target-version = "py312"
 
 [tool.ruff.lint]

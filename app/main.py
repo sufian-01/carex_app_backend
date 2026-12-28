@@ -10,6 +10,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.db import engine
 from app.core.errors import install_error_handlers
+from app.modules.admin.ops import router as admin_ops_router
 from app.modules.admin.router import router as admin_router
 from app.modules.auth.router import router as auth_router
 from app.modules.bookings.router import customer as customer_router
@@ -17,6 +18,7 @@ from app.modules.bookings.router import provider as provider_bookings_router
 from app.modules.catalog.router import router as catalog_router
 from app.modules.notifications.router import router as notifications_router
 from app.modules.providers.router import router as provider_router
+from app.modules.support.router import router as support_router
 from app.modules.users.router import router as users_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -53,7 +55,7 @@ def create_app() -> FastAPI:
 
     v1 = APIRouter(prefix="/v1")
     for r in (auth_router, users_router, catalog_router, customer_router, provider_router, provider_bookings_router,
-              admin_router, notifications_router):
+              admin_router, admin_ops_router, notifications_router, support_router):
         v1.include_router(r)
     app.include_router(v1)
 

@@ -15,7 +15,7 @@ services:
       - key: JWT_SECRET
         generateValue: true
       - key: CORS_ORIGINS
-        value: https://app.carexhelper.com,https://partner.carexhelper.com
+        value: https://app.carexhelper.com,https://partner.carexhelper.com,https://admin.carexhelper.com
       - key: EMAIL_PROVIDER
         value: resend
       - key: RESEND_API_KEY
