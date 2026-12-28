@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
@@ -8,7 +8,7 @@ from app.core.db import utcnow
 from app.core.deps import DB, Admin
 from app.core.errors import conflict, not_found
 from app.core.storage import serve
-from app.models import Booking, ProviderDocument, ProviderProfile, ReviewEvent, User
+from app.models import Booking, ProviderDocument, ProviderProfile, ReviewEvent, SosTicket, User
 from app.modules.notifications.service import notify
 from app.modules.providers.router import ProfileOut, build_profile
 
@@ -148,3 +148,38 @@ async def bookings(db: DB, _: Admin, status: str | None = None, limit: int = Que
     return [BookingRow(id=str(b.id), status=b.status, total_paise=b.total_paise, customer_id=str(b.customer_id),
                        provider_id=str(b.provider_id) if b.provider_id else None, created_at=b.created_at.isoformat())
             for b in (await db.scalars(q)).all()]
+
+
+class SosRow(BaseModel):
+    id: str
+    created_at: str
+    status: str
+    user_name: str
+    user_contact: str | None
+    booking_id: str | None
+    provider_name: str | None
+    provider_phone: str | None
+    address: str | None
+
+
+@router.get("/sos", response_model=list[SosRow])
+async def sos_list(db: DB, _: Admin, status: str = "open"):
+    rows = (await db.scalars(select(SosTicket).where(SosTicket.status == status).order_by(SosTicket.created_at.desc()).limit(100))).all()
+    out = []
+    for t in rows:
+        u = await db.get(User, t.user_id)
+        b = await db.get(Booking, t.booking_id) if t.booking_id else None
+        p = await db.get(User, b.provider_id) if b and b.provider_id else None
+        out.append(SosRow(id=str(t.id), created_at=t.created_at.isoformat(), status=t.status, user_name=u.name if u else "",
+                          user_contact=(u.phone or u.email) if u else None, booking_id=str(t.booking_id) if t.booking_id else None,
+                          provider_name=p.name if p else None, provider_phone=p.phone if p else None, address=b.address_line if b else None))
+    return out
+
+
+@router.post("/sos/{sid}/resolve", status_code=204)
+async def sos_resolve(sid: uuid.UUID, db: DB, _: Admin) -> Response:
+    t = await db.get(SosTicket, sid)
+    if t is None:
+        raise not_found("SOS ticket")
+    t.status = "resolved"
+    return Response(status_code=204)

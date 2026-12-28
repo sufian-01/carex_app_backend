@@ -34,6 +34,7 @@ from app.modules.bookings.schemas import (
     ReviewOut,
     StartIn,
 )
+from app.modules.notifications.service import alert_admin
 
 customer = APIRouter(prefix="/customer", tags=["customer"])
 provider = APIRouter(prefix="/provider", tags=["provider"])
@@ -157,7 +158,8 @@ async def review(bid: uuid.UUID, body: ReviewIn, db: DB, user: Customer) -> Resp
 @customer.post("/bookings/{bid}/sos", status_code=201)
 async def sos(bid: uuid.UUID, db: DB, user: Customer) -> Response:
     b = await _own(db, bid, user, as_customer=True)
-    db.add(SosTicket(user_id=user.id, booking_id=b.id))  # TODO: page on-call ops (SMS/WhatsApp)
+    db.add(SosTicket(user_id=user.id, booking_id=b.id))
+    await alert_admin(f"SOS from {user.name or 'a customer'}", f"SOS pressed by {user.name} (+{user.phone or user.email}) on booking {b.id}. Open /console now.")
     return Response(status_code=201)
 
 

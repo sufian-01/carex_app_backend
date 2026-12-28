@@ -221,6 +221,7 @@ async def cancel(db: AsyncSession, user: User, b: Booking, reason: str | None) -
     transition(b, "cancelled")
     b.cancelled_by, b.cancel_reason = by, (reason or "")[:255]
     await _refund(db, b, keep)
+    await db.execute(update(BookingOffer).where(BookingOffer.booking_id == b.id, BookingOffer.status == "pending").values(status="expired"))
     other = b.provider_id if by == "customer" else b.customer_id
     if other:
         await notify(db, other, "booking.cancelled", "Booking cancelled", f"Cancelled by {by}.", {"booking_id": str(b.id)})

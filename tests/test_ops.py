@@ -25,7 +25,7 @@ def test_prod_refuses_unsafe_config():
     for kw, msg in [({"jwt_secret": "dev-secret-change-me"}, "JWT_SECRET"),
                     ({"jwt_secret": "x" * 40}, "S3_BUCKET"),
                     ({"jwt_secret": "x" * 40, "s3_bucket": "b", "dev_fixed_otp": "123456"}, "DEV_FIXED_OTP"),
-                    ({"jwt_secret": "x" * 40, "s3_bucket": "b", "email_provider": "resend"}, "RESEND_API_KEY")]:
+                    ({"jwt_secret": "x" * 40, "s3_bucket": "b", "email_provider": "resend", "resend_api_key": None}, "RESEND_API_KEY")]:
         with pytest.raises(RuntimeError, match=msg):
             Settings(**{**base, **kw}).validate_for_runtime()
     Settings(**base, jwt_secret="x" * 40, s3_bucket="b", email_provider="resend", resend_api_key="k").validate_for_runtime()

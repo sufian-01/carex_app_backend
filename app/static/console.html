@@ -52,6 +52,8 @@ function login() {
 async function queue(status = 'submitted') {
   app.innerHTML = `<div class="row" style="margin-bottom:12px"><h2 class="grow" style="margin:0">Provider applications</h2><select id="st" style="width:auto">${['submitted', 'needs_info', 'rejected', 'approved', 'draft'].map((s) => `<option ${s === status ? 'selected' : ''}>${s}</option>`).join('')}</select></div><div id="list" class="mt">Loading…</div>`;
   document.getElementById('st').onchange = (e) => queue(e.target.value);
+  const sr = await api('/admin/sos');
+  if (sr.ok) { const tickets = await sr.json(); if (tickets.length) { const box = $(`<div class="card" style="border-color:var(--bad)"><b style="color:#fca5a5">SOS: ${tickets.length} open</b></div>`); tickets.forEach((t) => { const row = $(`<div class="row" style="margin-top:10px"><div class="grow">${esc(t.user_name)} · ${esc(t.user_contact || '')}<div class="mt">${esc(t.address || '')} · provider ${esc(t.provider_name || 'n/a')} ${esc(t.provider_phone || '')} · ${esc(t.created_at)}</div></div><button class="bad">Mark resolved</button></div>`); row.querySelector('button').onclick = async () => { await api('/admin/sos/' + t.id + '/resolve', { method: 'POST', body: '{}' }); queue(status); }; box.append(row); }); app.insertBefore(box, app.firstChild); } }
   const r = await api('/admin/providers?status=' + status);
   const list = document.getElementById('list');
   if (!r.ok) return (list.textContent = 'Could not load');

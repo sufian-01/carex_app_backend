@@ -159,3 +159,25 @@ async def test_without_gateway_online_is_blocked_and_cash_has_no_lock(client, mo
     await client.post(f"/v1/provider/bookings/{b['id']}/complete", headers=ph)
     # no lock was held, so provider owes the full fee + commission (3000 + 18000)
     assert (await client.get("/v1/provider/earnings", headers=ph)).json()["balance_paise"] == -21000
+
+
+async def test_cancelled_request_disappears_from_provider_offers(client):
+    ph, _ = await approved_provider(client)
+    ch, _ = await login(client, "9876543210", "customer")
+    b = (await client.post("/v1/customer/bookings", headers=ch, json=book())).json()
+    assert len((await client.get("/v1/provider/offers", headers=ph)).json()) == 1
+    assert (await client.post(f"/v1/customer/bookings/{b['id']}/cancel", headers=ch, json={})).json()["status"] == "cancelled"
+    assert (await client.get("/v1/provider/offers", headers=ph)).json() == []
+
+
+async def test_sos_reaches_the_admin_console(client):
+    ph, _ = await approved_provider(client)
+    ch, _ = await login(client, "9876543210", "customer", "Priya")
+    b = (await client.post("/v1/customer/bookings", headers=ch, json=book())).json()
+    assert (await client.post(f"/v1/customer/bookings/{b['id']}/sos", headers=ch)).status_code == 201
+    ah, _ = await login(client, "admin@carexhelper.com", "admin")
+    tickets = (await client.get("/v1/admin/sos", headers=ah)).json()
+    assert len(tickets) == 1 and tickets[0]["user_name"] == "Priya" and "Jamia Nagar" in tickets[0]["address"]
+    assert (await client.get("/v1/admin/sos", headers=ch)).status_code == 403
+    assert (await client.post(f"/v1/admin/sos/{tickets[0]['id']}/resolve", headers=ah)).status_code == 204
+    assert (await client.get("/v1/admin/sos", headers=ah)).json() == []
