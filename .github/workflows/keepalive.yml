@@ -1,0 +1,24 @@
+# Keeps the free Render instance awake (it sleeps after ~15 minutes without traffic).
+# Pings /healthz every 5 minutes. GitHub may delay scheduled runs a little; the apps also wait for the server to wake.
+name: keepalive
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Ping API health
+        env:
+          API_URL: ${{ vars.API_URL || 'https://api.carexhelper.com' }}
+        run: |
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o /dev/null -m 40 -w "%{http_code}" "$API_URL/healthz" || true)
+            echo "attempt $i: HTTP $code"
+            [ "$code" = "200" ] && exit 0
+            sleep 10
+          done
+          echo "API did not become healthy"; exit 1
