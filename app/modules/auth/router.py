@@ -37,6 +37,29 @@ class PasswordLogin(BaseModel):
     password: str = Field(min_length=1, max_length=128)
 
 
+class AdminStart(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    forgot: bool = False
+
+
+class AdminSetPassword(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    code: str = Field(min_length=4, max_length=8)
+    password: str = Field(min_length=10, max_length=128)
+
+
+@router.post("/admin/start")
+async def admin_start(body: AdminStart, request: Request, db: DB):
+    """Step 1 of team sign-in: which screen next ('password' or 'code'). Sends the emailed code when needed."""
+    return {"step": await service.admin_start(db, body.email, body.forgot, _ip(request))}
+
+
+@router.post("/admin/set-password", response_model=TokenOut)
+async def admin_set_password(body: AdminSetPassword, request: Request, db: DB):
+    """Emailed code + new password: first sign-in or forgot password. Signs the person in."""
+    return await service.admin_set_password(db, body.email, body.code, body.password, _ip(request))
+
+
 @router.post("/admin/login", response_model=TokenOut)
 async def admin_password_login(body: PasswordLogin, request: Request, db: DB):
     """Team sign-in with a password (set it from the admin panel after your first emailed-code sign-in)."""

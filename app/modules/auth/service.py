@@ -171,3 +171,39 @@ async def password_login(db: AsyncSession, email: str, password: str, ip: str | 
     user.failed_logins, user.locked_until = 0, None
     auth_event(db, "admin", ident, "password_login", ip, user.id)
     return await issue_tokens(db, user)
+
+
+async def admin_start(db: AsyncSession, raw: str, forgot: bool, ip: str | None = None) -> str:
+    """First step of staff sign-in. Returns which screen to show: 'password' (has one) or 'code' (first time, or forgot).
+
+    Unknown or removed emails also get 'code' and no mail is sent, so the screen does not reveal who is on the team.
+    """
+    channel, ident = normalize_identifier(raw)
+    if channel != "email":
+        raise bad_request("email_required", "Enter your work email address")
+    user = await db.scalar(select(User).where(User.role == "admin", User.email == ident, User.is_active.is_(True)))
+    if user is not None and user.password_hash and not forgot:
+        return "password"
+    await request_login_otp(db, ident, "admin", ip)
+    return "code"
+
+
+async def admin_set_password(db: AsyncSession, raw: str, code: str, password: str, ip: str | None = None) -> TokenOut:
+    """Emailed code + new password in one step. Used for the first sign-in and for 'forgot password'."""
+    from app.core.audit import audit
+    from app.core.passwords import check_strength, hash_password
+
+    channel, ident = normalize_identifier(raw)
+    weak = check_strength(password)
+    if weak:  # checked before the code is consumed, so a weak password does not burn the code
+        raise bad_request("weak_password", weak)
+    await consume_otp(db, ident, "admin", code, "login", ip)
+    user = await db.scalar(select(User).where(User.role == "admin", User.email == ident, User.is_active.is_(True))) if channel == "email" else None
+    if user is None:
+        raise AppError(403, "forbidden", "Not an active team account")
+    had = bool(user.password_hash)
+    user.password_hash, user.failed_logins, user.locked_until = hash_password(password), 0, None
+    await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))  # other sessions end
+    audit(db, user, "admin.password_reset" if had else "admin.password_create", "user", user.id)
+    auth_event(db, "admin", ident, "password_reset" if had else "password_create", ip, user.id)
+    return await issue_tokens(db, user)
